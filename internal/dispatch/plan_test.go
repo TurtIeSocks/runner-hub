@@ -224,3 +224,48 @@ func TestSlots(t *testing.T) {
 		t.Errorf("launches %v, want %v", got, want)
 	}
 }
+
+func light(name string) box.Container {
+	c := running(name, time.Minute)
+	c.Light = true
+	return c
+}
+
+func TestALightJobTakesTheLightSlot(t *testing.T) {
+	b := up("alex", running("hub-alex-1", time.Minute))
+	b.LightSlots = 1
+	p := Build(input([]BoxState{b}, []gh.Job{job(3, "self-hosted"), job(2, "self-hosted", "light")}))
+	if got, want := launched(p), map[int64]string{2: "alex"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("launches %v, want %v", got, want)
+	}
+	if !p.Launches[0].Container.Light {
+		t.Error("the light job's container isn't marked light")
+	}
+}
+
+func TestALightJobTakesAFreeSlotOnceTheLightOnesAreFull(t *testing.T) {
+	b := up("alex", light("hub-alex-1"))
+	b.LightSlots = 1
+	p := Build(input([]BoxState{b}, []gh.Job{job(2, "self-hosted", "Light")}))
+	if got, want := launched(p), map[int64]string{2: "alex"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("launches %v, want %v", got, want)
+	}
+}
+
+func TestALightContainerPastTheLightSlotsHoldsASlot(t *testing.T) {
+	b := up("alex", light("hub-alex-1"), light("hub-alex-2"))
+	b.LightSlots = 1
+	p := Build(input([]BoxState{b}, []gh.Job{job(3, "self-hosted"), job(4, "self-hosted", "light")}))
+	if len(p.Launches) != 0 {
+		t.Errorf("launches %v, want none", launched(p))
+	}
+}
+
+func TestAJobThatIsntLightNeverTakesALightSlot(t *testing.T) {
+	b := up("alex", running("hub-alex-1", time.Minute))
+	b.LightSlots = 2
+	p := Build(input([]BoxState{b}, []gh.Job{job(2, "self-hosted")}))
+	if len(p.Launches) != 0 {
+		t.Errorf("launches %v, want none", launched(p))
+	}
+}

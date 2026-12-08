@@ -25,6 +25,17 @@ func TestParseStatus(t *testing.T) {
 	}
 }
 
+func TestParseStatusReadsLight(t *testing.T) {
+	out := "claimed 0\nc hub-alex-1 owner/repo 1 1700000000 running 1\nc hub-alex-2 owner/repo 2 1700000000 running\n"
+	st, err := parseStatus([]byte(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Containers[0].Light || st.Containers[1].Light {
+		t.Errorf("got %+v", st.Containers)
+	}
+}
+
 func TestParseStatusRejects(t *testing.T) {
 	for _, out := range []string{
 		"",
@@ -96,6 +107,7 @@ func TestLaunchArgs(t *testing.T) {
 			},
 		},
 		{Options{Docker: true, CPUs: 1.5}, []string{"sock", "--cpus=1.5"}},
+		{Options{Light: true}, []string{"nosock", "--label=runner-hub.light=1"}},
 		{Options{OwnCodeOnly: true}, []string{"nosock", "--env=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/runner-hub/own-code.sh"}},
 	}
 	for _, c := range cases {

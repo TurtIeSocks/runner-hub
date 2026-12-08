@@ -1,7 +1,7 @@
 # Args: claim_user_units claim_units.
 # Prints the box's state for the dispatcher, one fact per line:
 #   claimed 0|1
-#   c <name> <repo> <job id> <started unix> <state>
+#   c <name> <repo> <job id> <started unix> <state> [1 when light]
 # and removes work dirs whose container is gone. The dispatcher runs one
 # reconcile at a time, so no launch can be between mkdir and docker run here.
 set -euo pipefail
@@ -24,7 +24,7 @@ fi
 echo "claimed $claimed"
 
 names=$(docker ps -a --filter label=runner-hub=1 \
-  --format '{{.Names}} {{.Label "runner-hub.repo"}} {{.Label "runner-hub.job"}} {{.Label "runner-hub.started"}} {{.State}}')
+  --format '{{.Names}} {{.Label "runner-hub.repo"}} {{.Label "runner-hub.job"}} {{.Label "runner-hub.started"}} {{.State}} {{.Label "runner-hub.light"}}')
 [ -n "$names" ] && printf '%s\n' "$names" | sed 's/^/c /'
 
 if [ -d "$base/work" ]; then
