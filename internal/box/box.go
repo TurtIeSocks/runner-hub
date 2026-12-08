@@ -88,6 +88,8 @@ type Container struct {
 	JobID   int64
 	Started time.Time
 	State   string
+	// Light is a container started for a light job.
+	Light bool
 }
 
 type Status struct {
@@ -115,7 +117,7 @@ func parseStatus(out []byte) (Status, error) {
 		case len(f) == 2 && f[0] == "claimed":
 			st.Claimed = f[1] == "1"
 			sawClaimed = true
-		case len(f) == 6 && f[0] == "c":
+		case (len(f) == 6 || len(f) == 7) && f[0] == "c":
 			job, err := strconv.ParseInt(f[3], 10, 64)
 			if err != nil {
 				return Status{}, fmt.Errorf("container %s: job id %q: %w", f[1], f[3], err)
@@ -126,6 +128,7 @@ func parseStatus(out []byte) (Status, error) {
 			}
 			st.Containers = append(st.Containers, Container{
 				Name: f[1], Repo: f[2], JobID: job, Started: time.Unix(started, 0), State: f[5],
+				Light: len(f) == 7 && f[6] == "1",
 			})
 		default:
 			return Status{}, fmt.Errorf("unexpected status line %q", sc.Text())
@@ -148,6 +151,8 @@ type Options struct {
 	// OwnCodeOnly runs the own-code hook before every job, which fails any
 	// job that isn't on the repo's own code.
 	OwnCodeOnly bool
+	// Light marks the container as a light job's, which status reads back.
+	Light bool
 }
 
 // launchArgs is "sock" or "nosock", then the docker run flags the options
@@ -157,6 +162,9 @@ func (o Options) launchArgs() []string {
 	out := []string{"nosock"}
 	if o.Docker {
 		out[0] = "sock"
+	}
+	if o.Light {
+		out = append(out, "--label=runner-hub.light=1")
 	}
 	if o.OwnCodeOnly {
 		out = append(out, "--env=ACTIONS_RUNNER_HOOK_JOB_STARTED="+OwnCodeHook)

@@ -71,6 +71,10 @@ type Box struct {
 	User  string `toml:"user"`
 	Arch  string `toml:"arch"`
 	Slots int    `toml:"slots"`
+	// LightSlots are slots beyond Slots that only a light job takes (one
+	// whose runs-on names `light`), so a short job never queues behind
+	// long ones.
+	LightSlots int `toml:"light_slots"`
 	// Priority orders boxes for a job: a free box of higher priority is
 	// always picked before one of lower, whatever their last launches.
 	Priority int `toml:"priority"`
@@ -184,6 +188,8 @@ func (c *Config) validate() error {
 			return fmt.Errorf("box %s: arch %q is not one of X64, ARM64, ARM", b.Name, b.Arch)
 		case b.Slots < 1:
 			return fmt.Errorf("box %s: slots must be at least 1", b.Name)
+		case b.LightSlots < 0:
+			return fmt.Errorf("box %s: light_slots can't be negative", b.Name)
 		}
 		names[b.Name] = true
 	}

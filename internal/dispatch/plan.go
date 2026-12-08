@@ -12,10 +12,11 @@ import (
 
 // BoxState is one box as the last poll saw it.
 type BoxState struct {
-	Name     string
-	Arch     string
-	Slots    int
-	Priority int
+	Name       string
+	Arch       string
+	Slots      int
+	LightSlots int
+	Priority   int
 	// Up is false when the box's status couldn't be read; its containers are
 	// then unknown, so nothing on it is launched, reaped or deregistered.
 	Up         bool
@@ -132,9 +133,17 @@ func Build(in Input) Plan {
 		}
 	}
 
-	used := map[string]int{}
+	// Each box's busy slots: light containers fill its light slots first,
+	// and any past those hold a slot of its own.
+	used, usedLight := map[string]int{}, map[string]int{}
 	for _, b := range in.Boxes {
-		used[b.Name] = len(b.Containers)
+		for _, c := range b.Containers {
+			if c.Light && usedLight[b.Name] < b.LightSlots {
+				usedLight[b.Name]++
+			} else {
+				used[b.Name]++
+			}
+		}
 	}
 	jobs := append([]gh.Job(nil), in.Jobs...)
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].ID < jobs[j].ID })
@@ -156,14 +165,23 @@ func Build(in Input) Plan {
 			arch = pub.Arch
 			container = box.Options{Docker: pub.Docker, CPUs: pub.CPUs, Mounts: pub.Mounts, OwnCodeOnly: true}
 		}
-		b := pickBox(in.Boxes, arch, used)
+		light := IsLight(j.Labels)
+		container.Light = light
+		var b *BoxState
+		if light {
+			b = pickBox(in.Boxes, arch, func(b *BoxState) bool { return usedLight[b.Name] < b.LightSlots })
+		}
+		if b != nil {
+			usedLight[b.Name]++
+		} else if b = pickBox(in.Boxes, arch, func(b *BoxState) bool { return used[b.Name] < b.Slots }); b != nil {
+			used[b.Name]++
+		}
 		if b == nil {
 			if !anyArch(in.Boxes, arch) {
 				p.Unservable = append(p.Unservable, j)
 			}
 			continue
 		}
-		used[b.Name]++
 		covered[j.ID] = true
 		p.Launches = append(p.Launches, Launch{
 			Job:       j,
@@ -204,11 +222,13 @@ func idle(in Input, boxName string, c box.Container) (Reap, bool) {
 // pickBox takes the free box of the right arch with the highest priority,
 // and among those the one that launched least recently, which spreads jobs,
 // and so wear and warm caches, across the pool.
-func pickBox(boxes []BoxState, arch string, used map[string]int) *BoxState {
+// pickBox picks the box of the right arch with a free slot: free says
+// whether it has one of the kind the job takes.
+func pickBox(boxes []BoxState, arch string, free func(*BoxState) bool) *BoxState {
 	var best *BoxState
 	for i := range boxes {
 		b := &boxes[i]
-		if !b.Up || b.Claimed || (arch != "" && b.Arch != arch) || used[b.Name] >= b.Slots {
+		if !b.Up || b.Claimed || (arch != "" && b.Arch != arch) || !free(b) {
 			continue
 		}
 		if best == nil || b.Priority > best.Priority ||

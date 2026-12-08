@@ -52,6 +52,20 @@ func RequiredArch(labels []string) (arch string, ok bool) {
 	return arch, selfHosted
 }
 
+// lightLabel in a job's runs-on asks for a light slot.
+const lightLabel = "light"
+
+// IsLight says whether a job asks for a light slot: one kept free of long
+// jobs, for a job of seconds.
+func IsLight(labels []string) bool {
+	for _, l := range labels {
+		if strings.EqualFold(l, lightLabel) {
+			return true
+		}
+	}
+	return false
+}
+
 // RunnerLabels is the job's labels plus the defaults a registered runner
 // would carry, without case-insensitive duplicates. GitHub matches labels
 // case-insensitively, and the JIT endpoint adds none of its own.
