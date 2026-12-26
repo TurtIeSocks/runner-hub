@@ -66,6 +66,8 @@ type Client struct {
 	// Each repo's queued jobs by run, as the last fetch of that run saw
 	// them (QueuedJobs). Only QueuedJobs touches it, one call at a time.
 	runs map[string]map[int64]runJobs
+	// Each repo's pending runs, under the same rule.
+	pending map[string]runList
 }
 
 func New(appID int64, privateKeyPath string, owners []string) (*Client, error) {
@@ -81,7 +83,7 @@ func New(appID int64, privateKeyPath string, owners []string) (*Client, error) {
 	for _, o := range owners {
 		allowed[strings.ToLower(o)] = true
 	}
-	return &Client{apps: apps, atr: atr, owners: allowed, byOwner: map[string]*github.Client{}, runs: map[string]map[int64]runJobs{}}, nil
+	return &Client{apps: apps, atr: atr, owners: allowed, byOwner: map[string]*github.Client{}, runs: map[string]map[int64]runJobs{}, pending: map[string]runList{}}, nil
 }
 
 // Repos lists the repos the App is installed on, for installations on an
@@ -170,6 +172,15 @@ func split(repo string) (string, string) {
 type runJobs struct {
 	fetched time.Time
 	jobs    []Job
+	// The run was pending. Most have no jobs until they start, so these
+	// aren't reused once it has.
+	pending bool
+}
+
+// runList is a repo's runs in one state as a fetch saw them.
+type runList struct {
+	fetched time.Time
+	runs    []*github.WorkflowRun
 }
 
 // jobsMaxAge is how long a run's jobs are reused before they're fetched
@@ -182,7 +193,8 @@ func (r runJobs) stillGood(now time.Time) bool {
 }
 
 // QueuedJobs lists the repo's jobs waiting for a runner. A run already in
-// progress can still hold queued jobs, so both run states are read.
+// progress can still hold queued jobs, and GitHub can leave a run "pending"
+// after its concurrency group let it go, so all three run states are read.
 //
 // Each run's jobs are a call of their own, so a long queue spent the App's
 // 5000 calls an hour within the hour, every hour, and nothing was launched
@@ -198,18 +210,19 @@ func (c *Client) QueuedJobs(ctx context.Context, repo string) ([]Job, error) {
 	seen := map[int64]runJobs{}
 	now := time.Now()
 	var jobs []Job
-	for _, status := range []string{"queued", "in_progress"} {
-		runs, _, err := cl.Actions.ListRepositoryWorkflowRuns(ctx, owner, name, &github.ListWorkflowRunsOptions{
-			Status:      status,
-			ListOptions: github.ListOptions{PerPage: 100},
-		})
+	for _, status := range []string{"queued", "in_progress", "pending"} {
+		runs, err := c.runsIn(ctx, cl, repo, status, now)
 		if err != nil {
-			return nil, fmt.Errorf("list %s runs of %s: %w", status, repo, err)
+			return nil, err
 		}
-		for _, run := range runs.WorkflowRuns {
+		for _, run := range runs {
+			// A run can change state between two lists.
+			if _, dup := seen[run.GetID()]; dup {
+				continue
+			}
 			r, ok := cached[run.GetID()]
-			if !ok || !r.stillGood(now) {
-				r = runJobs{fetched: now}
+			if !ok || !r.stillGood(now) || r.pending && status != "pending" {
+				r = runJobs{fetched: now, pending: status == "pending"}
 				js, _, err := cl.Actions.ListWorkflowJobs(ctx, owner, name, run.GetID(), &github.ListWorkflowJobsOptions{
 					Filter:      "latest",
 					ListOptions: github.ListOptions{PerPage: 100},
@@ -231,9 +244,30 @@ func (c *Client) QueuedJobs(ctx context.Context, repo string) ([]Job, error) {
 			jobs = append(jobs, r.jobs...)
 		}
 	}
-	// Runs no longer queued or in progress drop out.
+	// Runs in none of these states drop out.
 	c.runs[repo] = seen
 	return jobs, nil
+}
+
+// runsIn lists the repo's runs in one state. A pending run with queued jobs
+// is rare, so that list is reused for jobsMaxAge: a call per repo on every
+// poll would bring the App near its hourly limit again.
+func (c *Client) runsIn(ctx context.Context, cl *github.Client, repo, status string, now time.Time) ([]*github.WorkflowRun, error) {
+	if l, ok := c.pending[repo]; ok && status == "pending" && now.Sub(l.fetched) < jobsMaxAge {
+		return l.runs, nil
+	}
+	owner, name := split(repo)
+	runs, _, err := cl.Actions.ListRepositoryWorkflowRuns(ctx, owner, name, &github.ListWorkflowRunsOptions{
+		Status:      status,
+		ListOptions: github.ListOptions{PerPage: 100},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list %s runs of %s: %w", status, repo, err)
+	}
+	if status == "pending" {
+		c.pending[repo] = runList{fetched: now, runs: runs.WorkflowRuns}
+	}
+	return runs.WorkflowRuns, nil
 }
 
 func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
